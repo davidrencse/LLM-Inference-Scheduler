@@ -1,0 +1,49 @@
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+from array import array
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
+
+
+@dataclass(frozen=True, slots=True)
+class KeyScope:
+    trust_group: str
+    model: str
+    tokenizer: str
+    engine: str
+    adapter: str = ""
+
+
+class PrefixKeyer:
+    def __init__(self, secret: bytes, block_size: int) -> None:
+        if len(secret) < 16:
+            raise ValueError("prefix key secret must be at least 16 bytes")
+        if block_size <= 0:
+            raise ValueError("block_size must be positive")
+        self._secret = secret
+        self.block_size = block_size
+
+    def root(self, scope: KeyScope) -> bytes:
+        encoded = json.dumps(asdict(scope), sort_keys=True).encode()
+        return hmac.digest(self._secret, b"scope\0" + encoded, "sha256")
+
+    def extend(self, parent: bytes, block: Sequence[int]) -> bytes:
+        return hmac.digest(self._secret, parent + array("q", block).tobytes(), "sha256")
+
+    def keys(self, tokens: Sequence[int], scope: KeyScope) -> tuple[bytes, ...]:
+        parent, size = self.root(scope), self.block_size
+        out = []
+        for i in range(0, len(tokens) - size + 1, size):
+            parent = self.extend(parent, tokens[i : i + size])
+            out.append(parent)
+        return tuple(out)
+
+    def cache_salt(self, trust_group: str) -> str:
+        return hmac.new(self._secret, b"salt\0" + trust_group.encode(), hashlib.sha256).hexdigest()
+
+
+def max_reusable_tokens(prompt_len: int, block_size: int) -> int:
+    return block_size * ((prompt_len - 1) // block_size) if prompt_len > 0 else 0
