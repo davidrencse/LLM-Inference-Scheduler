@@ -1,0 +1,45 @@
+slo_classes:
+  interactive: {ttft: 1.0, tpot: 0.05, deadline: 30.0}
+  long: {ttft: 4.0, tpot: 0.08, deadline: 60.0}
+replicas: 4
+engine: {max_sequences: 32, step_tokens: 1024, kv_tokens: 60000, cache_blocks: 1200}
+core: {context_limit: 8192, max_outstanding: 40, max_queued: 4096}
+warmup: 15.0
+window: 45.0
+rates: [5, 10, 14, 16, 19, 23]
+ablation_rates: [14, 19]
+seeds:
+  train: [101, 102, 103]
+  validation: [201, 202, 203]
+  test: [301, 302, 303, 304, 305, 306]
+guardrails: {attainment: 0.95, max_rejection: 0.05, min_class_attainment: 0.90, min_tenant_attainment: 0.85}
+tuning:
+  hybrid_delta: [1.0, 4.0, 8.0, 16.0, 32.0]
+  weighted:
+    - {a: 1, b: 1, c: 1, d: 1}
+    - {a: 1, b: 1, c: 4, d: 4}
+    - {a: 1, b: 1, c: 0, d: 0}
+workloads:
+  no_sharing:
+    prefix: none
+    classes: &mixed
+      - {slo_class: interactive, share: 0.8, input_median: 250, input_sigma: 0.7, output_median: 90, output_sigma: 0.7, output_cap: 400, input_max: 2000}
+      - {slo_class: long, share: 0.2, input_median: 1800, input_sigma: 0.4, output_median: 150, output_sigma: 0.6, output_cap: 600, input_max: 5000}
+  skewed_prefix:
+    prefix: skewed
+    prefix_groups: 24
+    prefix_tokens: 1536
+    classes: &chat
+      - {slo_class: interactive, share: 1.0, input_median: 200, input_sigma: 0.7, output_median: 90, output_sigma: 0.7, output_cap: 400, input_max: 2000}
+  hot_bursty:
+    arrival: bursty
+    prefix: hot
+    prefix_groups: 8
+    prefix_tokens: 1536
+    classes: *chat
+  shifting:
+    prefix: skewed
+    prefix_groups: 24
+    prefix_tokens: 1536
+    shift_at: 37.0
+    classes: *chat
