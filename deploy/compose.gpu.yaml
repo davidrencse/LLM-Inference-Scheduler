@@ -1,0 +1,41 @@
+name: inference-scheduler-gpu
+x-engine: &engine
+  image: ${VLLM_IMAGE:?set to vllm/vllm-openai pinned by digest}
+  entrypoint: [bash, /opt/vllm_worker.sh]
+  environment: &engine-env
+    PYTHONPATH: /opt/shim
+    MODEL_PATH: /model
+    MODEL_NAME: ${MODEL_NAME:?}
+    SCHED_SHIM_TOKEN: ${SCHED_SHIM_TOKEN:?}
+    HOST: 0.0.0.0
+    PORT: "8000"
+    HF_HUB_OFFLINE: "1"
+  volumes:
+    - ./vllm_worker.sh:/opt/vllm_worker.sh:ro
+    - ../src/scheduler/__init__.py:/opt/shim/scheduler/__init__.py:ro
+    - ../src/scheduler/workers/__init__.py:/opt/shim/scheduler/workers/__init__.py:ro
+    - ../src/scheduler/workers/shim.py:/opt/shim/scheduler/workers/shim.py:ro
+    - ${MODEL_DIR:?}:/model:ro
+  networks: [engines]
+  shm_size: 2gb
+services:
+  engine-0:
+    <<: *engine
+    deploy: {resources: {reservations: {devices: [{driver: nvidia, device_ids: ["0"], capabilities: [gpu]}]}}}
+  engine-1:
+    <<: *engine
+    deploy: {resources: {reservations: {devices: [{driver: nvidia, device_ids: ["1"], capabilities: [gpu]}]}}}
+  gateway:
+    build: {context: .., dockerfile: deploy/Dockerfile}
+    environment:
+      SCHED_SHIM_TOKEN: ${SCHED_SHIM_TOKEN:?}
+      SCHED_PREFIX_SECRET: ${SCHED_PREFIX_SECRET:?}
+      TENANT_A_KEY: ${TENANT_A_KEY:?}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:?}
+    volumes:
+      - ./gateway.gpu.yaml:/config/gateway.yaml:ro
+      - ${MODEL_DIR:?}:/model:ro
+    ports: ["127.0.0.1:8080:8080"]
+    networks: [engines, default]
+networks:
+  engines: {internal: true}

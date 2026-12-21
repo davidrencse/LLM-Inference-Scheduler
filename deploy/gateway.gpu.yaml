@@ -1,0 +1,16 @@
+model:
+  name: qwen2.5-0.5b
+  revision: 7ae557604adf67be50417f59c2c2f167def9a775
+  config_id: qwen2.5-0.5b@vllm-0.33.0
+  tokenizer: /model
+  engine_version: 0.33.0
+  context_limit: 4096
+slo_classes:
+  interactive: {ttft: 1.0, tpot: 0.05, deadline: 30.0}
+tenants:
+  - {id: a, key_env: TENANT_A_KEY}
+replicas:
+  - {id: r0, url: "http://engine-0:8000"}
+  - {id: r1, url: "http://engine-1:8000"}
+policy: {name: hybrid, params: {delta: 1.0}}
+admin_token_env: ADMIN_TOKEN

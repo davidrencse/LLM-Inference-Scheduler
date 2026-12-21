@@ -1,0 +1,44 @@
+name: inference-scheduler-mock
+x-engine: &engine
+  build: {context: .., dockerfile: deploy/Dockerfile}
+  command: [python, -m, sim.mock_engine, --host, 0.0.0.0, --port, "8000"]
+  environment:
+    SCHED_SHIM_TOKEN: ${SCHED_SHIM_TOKEN:?}
+  networks: [engines]
+  read_only: true
+  cap_drop: [ALL]
+services:
+  engine-0: *engine
+  engine-1: *engine
+  gateway:
+    build: {context: .., dockerfile: deploy/Dockerfile}
+    environment:
+      SCHED_SHIM_TOKEN: ${SCHED_SHIM_TOKEN:?}
+      SCHED_PREFIX_SECRET: ${SCHED_PREFIX_SECRET:?}
+      TENANT_A_KEY: ${TENANT_A_KEY:?}
+      TENANT_B_KEY: ${TENANT_B_KEY:?}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:?}
+      BENCH_TOKEN: ${BENCH_TOKEN:?}
+    volumes: ["./gateway.mock.yaml:/config/gateway.yaml:ro"]
+    ports: ["127.0.0.1:8080:8080"]
+    networks: [engines, default]
+    read_only: true
+    cap_drop: [ALL]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/healthz')"]
+      interval: 5s
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    volumes: ["./prometheus.yaml:/etc/prometheus/prometheus.yml:ro"]
+    ports: ["127.0.0.1:9090:9090"]
+  grafana:
+    image: grafana/grafana:11.4.0
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?}
+    volumes:
+      - ./grafana/datasource.yaml:/etc/grafana/provisioning/datasources/datasource.yaml:ro
+      - ./grafana/dashboards.yaml:/etc/grafana/provisioning/dashboards/dashboards.yaml:ro
+      - ./grafana/scheduler.json:/var/lib/grafana/dashboards/scheduler.json:ro
+    ports: ["127.0.0.1:3000:3000"]
+networks:
+  engines: {internal: true}

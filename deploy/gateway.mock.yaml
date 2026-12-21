@@ -1,0 +1,13 @@
+model: {name: mock, revision: mock, config_id: mock@1, tokenizer: mock, context_limit: 4096}
+slo_classes:
+  interactive: {ttft: 1.0, tpot: 0.05, deadline: 30.0}
+  long: {ttft: 4.0, tpot: 0.08, deadline: 60.0}
+tenants:
+  - {id: a, key_env: TENANT_A_KEY, weight: 2.0, allowed_classes: [long]}
+  - {id: b, key_env: TENANT_B_KEY, requests_per_second: 50}
+replicas:
+  - {id: r0, url: "http://engine-0:8000"}
+  - {id: r1, url: "http://engine-1:8000"}
+policy: {name: hybrid, params: {delta: 1.0}}
+benchmark_token_env: BENCH_TOKEN
+admin_token_env: ADMIN_TOKEN
