@@ -1,72 +1,69 @@
 # LLM Inference Scheduler
 
-A cache-aware, SLO-driven request router and scheduler for replicated LLM serving on [vLLM](https://github.com/vllm-project/vllm).
+**Cache-aware, SLO-driven request routing for replicated LLM serving.**
 
-It sits between clients and a small pool of identical vLLM replicas and decides **which replica gets each request, and when**. vLLM keeps control of everything inside a replica: batching, chunked prefill, KV-cache allocation and token generation.
+![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-3776AB)
+![Engine](https://img.shields.io/badge/engine-vLLM%200.33.0-4B8BBE)
+![Types](https://img.shields.io/badge/mypy-strict-2A6DB2)
+![Lint](https://img.shields.io/badge/lint-ruff-D7FF64)
+![Status](https://img.shields.io/badge/status-research%20prototype-orange)
 
-The project asks one research question:
+LLM Inference Scheduler is a gateway and global scheduler for a pool of identical [vLLM](https://github.com/vllm-project/vllm) replicas. It decides which replica serves each request, and when, using prefix-cache locality, outstanding work, tenant fairness and per-request latency objectives. vLLM retains full control of batching, KV-cache allocation and token generation within each replica.
 
-> Does adaptive, cache-aware and workload-aware routing increase the number of requests that meet *all* their latency targets, compared with strong baselines on the same hardware?
+The project evaluates one question:
 
-**Status:** working research prototype. The control plane is tested against mock engines and a real vLLM 0.33.0 engine. The policy comparison below is **simulation only**, and no real-GPU speedup is claimed.
+> At fixed hardware, does adaptive cache-aware and workload-aware routing increase the rate of requests that meet all of their latency objectives, relative to strong baselines?
+
+| Area | Status |
+|---|---|
+| Control plane (gateway, scheduler, recovery) | Implemented; covered by unit, property, integration and fault-injection tests |
+| vLLM integration | Contract-tested against vLLM 0.33.0 |
+| Policy evaluation | Simulation only; no real-GPU performance claims |
+| Production readiness | Not production-hardened; see [Limitations](#limitations) |
 
 ## Contents
 
-- [Why this exists](#why-this-exists)
-- [Features](#features)
-- [Research background](#research-background)
-- [System architecture](#system-architecture)
+- [Motivation](#motivation)
+- [Key features](#key-features)
+- [Architecture](#architecture)
 - [System design](#system-design)
 - [Routing policies](#routing-policies)
-- [Quick start](#quick-start)
-- [Running with vLLM](#running-with-vllm)
+- [Getting started](#getting-started)
+- [Deploying with vLLM](#deploying-with-vllm)
 - [Configuration](#configuration)
 - [HTTP API](#http-api)
-- [Observability](#observability)
-- [Simulation and benchmarks](#simulation-and-benchmarks)
-- [Results](#results)
-- [Testing](#testing)
-- [Repository layout](#repository-layout)
+- [Operations](#operations)
+- [Security](#security)
+- [Evaluation](#evaluation)
+- [Development](#development)
 - [Limitations](#limitations)
+- [Related work](#related-work)
 - [References](#references)
 
-## Why this exists
+## Motivation
 
-Ordinary load balancing works poorly for LLM serving:
+General-purpose load balancers perform poorly for LLM inference for three reasons:
 
-- **Requests differ hugely in cost.** A 50-token chat turn and a 5,000-token document are not one "connection" each.
-- **Replicas have state.** A replica that already holds a prompt's prefix in its KV cache can skip most of the prefill work.
-- **Those two facts conflict.** Always chasing the cache overloads popular replicas. Always balancing load throws the cache away.
-- **One latency number is not enough.** Users feel both the time to first token (TTFT) and the time per output token (TPOT), and a request that misses either has failed them.
+- **Request cost varies by orders of magnitude.** Connection or request counts are a weak proxy for load when prompts range from tens to thousands of tokens.
+- **Replicas are stateful.** A replica that holds a prompt's prefix in its KV cache can skip most of the prefill computation.
+- **Locality and balance conflict.** Maximizing cache reuse concentrates load on popular replicas, while balancing load evenly discards reuse.
 
-The optimization target is therefore **goodput**: requests per second that meet their TTFT target, TPOT target and deadline together. Rejected, expired, cancelled and failed requests all count against it.
+Latency also has more than one dimension. Interactive users experience both time to first token (TTFT) and time per output token (TPOT). This project therefore optimizes **goodput**: the rate of requests that satisfy their TTFT objective, TPOT objective and end-to-end deadline together. Rejected, expired, cancelled and failed requests count against it.
 
-## Features
+## Key features
 
 - OpenAI-style streaming chat endpoint with per-tenant API keys
 - Eight interchangeable routing policies, from round-robin to joint-SLO feasibility
 - Weighted fair queueing across tenants, charged by estimated GPU work
 - Prefix-cache awareness from bounded hints, or from vLLM's own cache events
 - Latency and output-length prediction fitted from recorded traces
-- Strict request accounting: capacity is released only on evidence that work has stopped
+- Evidence-based request accounting: capacity is released only when work is known to have stopped
 - Worker isolation, draining, restart and fencing
 - Deterministic simulator that runs the **same scheduler code** as the live gateway
 - Benchmark protocol with separate training, validation and test seeds
 - Prometheus metrics, a Grafana dashboard and privacy-safe traces
 
-## Research background
-
-This is not a reproduction of a single paper. It combines ideas from several, and the combination and its evaluation are this project's own.
-
-| Paper | What it contributes here | How this project differs |
-|---|---|---|
-| **Preble** (Srivatsa et al., 2024) | The closest relative: scheduling that weighs prefix reuse against load balance across replicas | The `hybrid` policy addresses the same trade-off with a much simpler rule. It is not a Preble reimplementation |
-| **DistServe** (Zhong et al., 2024) | Goodput under joint TTFT and TPOT targets, and the highest sustainable request rate as a metric | Only the metrics are adopted. Prefill and decode are not split across GPUs here |
-| **Fairness in Serving LLMs** (Sheng et al., 2024) | Fairness measured in token cost, with a work-conserving scheduler | Uses deficit round robin across replicas, so the paper's fairness bound does not carry over |
-| **Vidur** (Agrawal et al., 2024) | Simulating inference and validating predictions on held-out data | The simulator here is a functional model and is not calibrated to a GPU |
-| **PagedAttention / vLLM** (Kwon et al., 2023) | The serving engine and its block-based KV cache | Used as the backend, unmodified |
-
-## System architecture
+## Architecture
 
 ```mermaid
 flowchart TD
@@ -87,7 +84,7 @@ flowchart TD
     S -.-> M[Prometheus metrics and traces]
 ```
 
-The gateway, queues, scheduler and adapters are modules in **one process**. There is no database, message broker or distributed consensus. Each vLLM engine is its own process.
+The gateway, queues, scheduler and adapters are modules in **one process**. There is no database, message broker or consensus service. Each vLLM engine is its own process.
 
 ### Components
 
@@ -104,7 +101,7 @@ The gateway, queues, scheduler and adapters are modules in **one process**. Ther
 | Cache | Prefix keys, residency hints and exact residency | `src/scheduler/cache` |
 | Workers | vLLM adapter, worker-side shim and process control | `src/scheduler/workers` |
 
-### Life of a request
+### Request flow
 
 ```mermaid
 sequenceDiagram
@@ -126,9 +123,36 @@ sequenceDiagram
     S->>S: Release lease once, correct the charge
 ```
 
-The HTTP status is not sent until the first token or the final outcome is known. A request that fails early gets a real error code instead of a broken `200`.
+The HTTP status is not sent until the first token or the final outcome is known. Requests that fail before then receive an accurate error code.
 
 ## System design
+
+### Design decisions
+
+| Decision | Rationale | Trade-off |
+|---|---|---|
+| Single scheduler process with one state owner | Atomic check-and-reserve without distributed locking | No high availability; a restart ends open streams |
+| Synchronous core, asynchronous shell | Identical scheduling code in simulation and production paths | All I/O must be expressed as effects |
+| Capacity released only on evidence | Prevents double-booking a GPU after timeouts or lost connections | Capacity may stay reserved while cleanup is confirmed |
+| No replay after an uncertain send | Avoids duplicate generation | Some recoverable requests fail and must be retried by the client |
+| Worker-side shim | Provides per-request evidence that vLLM's public API lacks | One additional component, tied to a verified engine version |
+| Deadline-bounded admission | Bounds queueing under overload | Some work is rejected or expired rather than delayed |
+
+### Guarantees and non-guarantees
+
+**Guaranteed by design and covered by tests**
+
+- A lease is released at most once, and only for the matching attempt and incarnation.
+- No request is handed to transport at or after its deadline.
+- A request is retried only if it provably never ran.
+- Queues, buffers, indexes and tombstones are bounded.
+- Service is work-conserving at the router: capacity does not idle solely because a tenant lacks credit.
+
+**Not guaranteed**
+
+- Exactly-once execution, or survival of requests across a gateway restart.
+- That predicted latency or cache residency is correct.
+- That the engine never received a request whose connection failed midway.
 
 ### A pure core with a single owner
 
@@ -158,11 +182,11 @@ stateDiagram-v2
 
 Any active state can also end as `FAILED`, `CANCELLED` or `EXPIRED`.
 
-### Leases: never guess that work has stopped
+### Lease accounting
 
-Dispatching a request creates a **lease** on a replica. The client's view and the lease are tracked separately: a client can time out while its GPU work is still running, and that capacity stays reserved until there is proof it ended.
+Dispatching a request creates a **lease** on a replica. Client state and lease state are tracked separately: a client may time out while its work is still executing, and the capacity stays reserved until execution is known to have ended.
 
-| What happened | What the scheduler does |
+| Evidence | Action |
 |---|---|
 | Connection refused, so nothing was sent | Refund and retry as a new attempt |
 | Normal finish | Release once, then correct the estimated charge |
@@ -197,7 +221,7 @@ stateDiagram-v2
     OFFLINE --> DRAINING: operator action
 ```
 
-A worker only returns to service after proof that it holds no old work. Every step has a time budget. `OFFLINE` requires an operator, because reusing that capacity could double-book a GPU.
+A worker returns to service only after proof that it holds no earlier work. Every step has a time budget. Leaving `OFFLINE` requires operator action, because reusing unverified capacity could double-book a GPU.
 
 ### Fair queueing
 
@@ -209,7 +233,7 @@ work = prefill_tokens + 8 * output_tokens
 
 - The charge is made at dispatch and corrected when the real token counts are known.
 - Credit and debt are both bounded.
-- If a request fits on a replica but its tenant lacks credit, logical rounds are advanced immediately. Capacity never sits idle just because of bookkeeping.
+- If a request fits on a replica but its tenant lacks credit, logical rounds are advanced immediately. Capacity does not idle because of credit accounting.
 - Tenants whose next request does not fit anywhere are skipped without spinning.
 
 ### Prefix-cache awareness
@@ -226,12 +250,12 @@ The engine must recompute the final prompt token, so a prompt of `p` tokens can 
 ### Prediction
 
 - **Latency.** TTFT and TPOT are fitted as non-negative linear functions of uncached tokens, outstanding prefill and active requests, with error reported on held-out data.
-- **Cache uncertainty.** Hit and miss are predicted separately and then blended. Predicting once from an "average hit" would be wrong wherever the model is nonlinear.
+- **Cache uncertainty.** Hit and miss are predicted separately and then blended. Evaluating the model once at an average hit length would be biased wherever it is nonlinear.
 - **Output length.** A frozen per-class quantile learned from past traffic. Cancelled and timed-out requests are treated as censored, not as short outputs.
 
-### Bounded everything
+### Resource bounds
 
-Bodies, queues, leases, stream buffers, prefix index, tokenizer backlog, traces and tombstones all have limits. A slow client is given a small buffer and a write timeout, after which its request is cancelled.
+Bodies, queues, leases, stream buffers, prefix index, tokenizer backlog, traces and tombstones all have limits. Slow clients receive a fixed buffer and a write timeout, after which the request is cancelled.
 
 ## Routing policies
 
@@ -269,13 +293,13 @@ Example with a 1 s TTFT budget and a 50 ms TPOT budget:
 | A | 200 ms | 55 ms | 1.30 | No |
 | B | 900 ms | 45 ms | 1.80 | Yes |
 
-A plain latency score picks A, which breaks the TPOT target. Feasibility-first picks B.
+Ranking by `L` alone selects A, which violates the TPOT objective. Feasibility-first ranking selects B.
 
-## Quick start
+## Getting started
 
-No GPU is needed. The gateway starts two mock engines itself.
+This setup runs locally without a GPU: the gateway launches two mock engines.
 
-Requirements: Python 3.11 to 3.13 and [uv](https://docs.astral.sh/uv/).
+**Prerequisites:** Python 3.11 to 3.13 and [uv](https://docs.astral.sh/uv/).
 
 ```bash
 git clone https://github.com/davidrencse/LLM-Inference-Scheduler
@@ -310,7 +334,7 @@ curl -N http://127.0.0.1:8080/v1/chat/completions \
        "messages": [{"role": "user", "content": "Hello there"}]}'
 ```
 
-## Running with vLLM
+## Deploying with vLLM
 
 The adapter is tested against **vLLM 0.33.0**. The gateway refuses to route to a different version or model from the one configured.
 
@@ -330,7 +354,7 @@ Notes:
 - Set `KV_EVENTS_PORT` for the worker, and `events_endpoint` and `replay_endpoint` for the replica, to use exact cache events. The event port listens on all interfaces, so keep it on a private network.
 - Without the shim, a worker can only be recovered by restarting it, which requires the gateway to own the process through `command`.
 
-Docker Compose files for the mock and GPU setups are in `deploy/`. They have been checked as valid YAML but not yet built or run.
+Docker Compose files for the mock and GPU setups are in `deploy/`. They are validated for syntax only and have not yet been built or run.
 
 ## Configuration
 
@@ -384,15 +408,54 @@ Supported request fields: `model`, `messages`, `max_completion_tokens` or `max_t
 
 After streaming has begun, errors arrive as an in-band `error` event and `[DONE]` is not sent.
 
-## Observability
+## Operations
 
-`/metrics` covers request outcomes, rejections, queue wait, engine TTFT, decision time, leases, worker states and cache reuse. Labels never contain request ids, tenant names or prompts. A Grafana dashboard is in `deploy/grafana/scheduler.json`.
+### Key metrics
 
-Optional JSONL traces record timings, token counts, predictions and outcomes, with keyed hashes in place of identities. They are also the input for fitting latency profiles.
+| Metric | Use |
+|---|---|
+| `sched_requests_total` | Admitted requests by SLO class and final state |
+| `sched_rejections_total` | Rejections by reason |
+| `sched_queue_requests`, `sched_queue_wait_seconds` | Queue depth and delay |
+| `sched_engine_ttft_seconds` | Handoff to first token, per replica |
+| `sched_decision_seconds` | Scheduling overhead |
+| `sched_outstanding_leases`, `sched_outstanding_cap` | Load and adaptive limit, per replica |
+| `sched_worker_state` | Current state of each worker |
+| `sched_lease_closed_total` | Lease releases by type of evidence |
+| `sched_engine_cached_tokens_total`, `sched_hint_tokens_total` | Observed and predicted cache reuse |
 
-## Simulation and benchmarks
+A Grafana dashboard is provided in `deploy/grafana/scheduler.json`.
 
-The simulator models continuous batching, chunked prefill, prefix-cache eviction and preemption in virtual time. Its timings are invented, not measured.
+### Traces
+
+Setting `server.trace_path` writes one JSONL record per lease with timings, token counts, predictions and outcomes. These records are also the input for fitting latency profiles. Writing happens off the dispatch path; when the disk falls behind, records are dropped rather than delaying requests.
+
+### Common conditions
+
+| Symptom | Likely cause | Action |
+|---|---|---|
+| `/readyz` returns 503 at startup | Engines are still loading or have not been proven empty | Check `/admin/workers` for each worker's state and reason |
+| Worker is `suspect` | Metrics or health checks are stale | Check engine load and network reachability |
+| Worker is `offline` | Old work could not be proven stopped | Verify the engine process, then call the recover endpoint |
+| Many `tenant_rate_quota` rejections | A tenant exceeded its configured rate | Adjust the quota or the client |
+| Many `queue_full` rejections | Sustained overload | Add replicas or reduce offered load |
+
+## Security
+
+- **Authentication.** Tenants use bearer API keys, compared by SHA-256 digest. The tenant determines quotas, weight and permitted SLO classes.
+- **Isolation.** Prefix keys and vLLM cache salts are scoped to a trust group, which defaults to the individual tenant.
+- **Data handling.** Prompts and generated text are never logged. Traces replace identities with keyed hashes, and metric labels exclude tenants and request ids.
+- **Secrets.** Read from environment variables; configuration files hold only variable names or key hashes.
+- **Network.** The gateway binds to `127.0.0.1` by default and supports TLS through `--tls-cert` and `--tls-key`. Engine and cache-event ports must stay on a private network.
+- **Metrics endpoint.** `/metrics` is unauthenticated unless `metrics_token_env` is set.
+
+The project has not had an independent security review.
+
+## Evaluation
+
+### Methodology
+
+The simulator models continuous batching, chunked prefill, prefix-cache eviction and preemption in virtual time. Its timings are synthetic, not measured.
 
 ```bash
 uv run python -m benchmarks sim benchmarks/configs/sim.yaml --out results/sim
@@ -406,17 +469,18 @@ The protocol:
 3. **Test** on unseen seeds, with parameters frozen.
 4. **Ablate** individual features and measure fairness.
 
-Every policy sees identical arrivals. Load is open-loop, so a slow system cannot hide by receiving fewer requests. Results are paired by seed with bootstrap confidence intervals.
+Every policy sees identical arrivals. Load is open-loop, which avoids coordinated omission. Results are paired by seed with bootstrap confidence intervals.
 
 For real engines, `benchmarks live` runs the same comparison through a separate gateway process, and `benchmarks fit` builds a profile from traces. See `benchmarks/configs/live.yaml`.
 
-## Results
+### Simulation results
 
-> These numbers come from the simulator. They test scheduling logic and say nothing about real GPU performance.
+> [!IMPORTANT]
+> These figures come from the simulator. They evaluate scheduling logic and are not evidence of real-GPU performance.
 
-Setup: 4 simulated replicas, 4 workloads, 6 request rates, 6 test seeds.
+**Setup:** 4 simulated replicas, 4 workloads, 6 request rates, 6 test seeds.
 
-### Requests meeting every target, near saturation (19 req/s)
+**SLO attainment near saturation (19 req/s)**
 
 | Workload | round_robin | longest_prefix | hybrid | weighted | joint_feasibility |
 |---|---:|---:|---:|---:|---:|
@@ -425,7 +489,7 @@ Setup: 4 simulated replicas, 4 workloads, 6 request rates, 6 test seeds.
 | Hot prefix, bursty | 45.9% | 44.1% | 52.6% | 58.2% | 57.6% |
 | Shifting prefixes | 0.1% | 57.5% | 55.0% | 69.6% | 69.6% |
 
-### Highest tested rate with at least 95% of requests meeting every target (req/s)
+**Sustainable capacity: highest tested rate (req/s) with at least 95% attainment, within rejection and per-class guardrails**
 
 | Workload | round_robin | hybrid | weighted | joint_feasibility |
 |---|---:|---:|---:|---:|
@@ -434,20 +498,22 @@ Setup: 4 simulated replicas, 4 workloads, 6 request rates, 6 test seeds.
 | Hot prefix, bursty | 10 | 10 | 14 | 14 |
 | Shifting prefixes | 10 | 16 | 16 | 16 |
 
-### What this shows
+### Findings
 
-- **Cache awareness matters most.** With shared prefixes, policies that ignore the cache collapse well before the others.
+- **Cache awareness matters most.** With shared prefixes, policies that ignore the cache saturate well before the others.
 - **Latency prediction helps near saturation.** Both predictive policies beat `hybrid` there. At low load all of them are effectively tied.
-- **Feasibility-first added almost nothing over the weighted score.** The two usually chose the same replica. This is a null result for the project's main idea.
-- **The 10% goodput target was mostly missed.** It was met in 2 of 10 stressed cases against the baseline chosen on validation, and `weighted` did just as well in both.
+- **Feasibility-first added almost nothing over the weighted score.** The two usually chose the same replica. This is a null result for the project's primary hypothesis.
+- **The 10% goodput-gain target was mostly not met.** It was reached in 2 of 10 stressed cases against the baseline chosen on validation, and `weighted` did just as well in both.
 - **Fairness held.** Backlogged tenants received service within 1% of their configured weights.
 - **Decisions are cheap.** The 99th percentile stayed under 1 ms with 32 replicas, measured on a desktop CPU against a 2 ms goal.
 
-### Verified on a real engine
+### Engine verification
 
 These are correctness checks on vLLM 0.33.0 with Qwen2.5-0.5B-Instruct on one RTX 3060, not performance results: tokenizer and chat-template parity, streamed token counts against reported usage, the prefix-block boundary, cache isolation between trust groups, confirmed cancellation under races, and fencing of late requests. Exact cache events were checked against vLLM's own publisher class, but not yet with a running engine.
 
-## Testing
+## Development
+
+### Tests and checks
 
 ```bash
 uv run pytest
@@ -470,7 +536,7 @@ VLLM_URL=http://127.0.0.1:8101 VLLM_TOKENIZER=/path/to/model \
 VLLM_SHIM_TOKEN=change-me-shim uv run pytest tests/contract
 ```
 
-## Repository layout
+### Repository layout
 
 ```text
 src/scheduler/
@@ -494,11 +560,23 @@ tests/             unit, property, integration, fault, contract
 - **No real performance evidence yet.** That needs at least two replicas on separate GPUs.
 - **Single scheduler process.** Restarting it ends every open stream. There is no high availability.
 - **One model per deployment**, on identical replicas. Text only, streaming only.
-- **Predicted feasibility is a local guess.** Taking the last good slot for one request can hurt another.
+- **Predicted feasibility is a local heuristic.** Assigning the last suitable slot to one request can disadvantage another.
 - **Fairness is measured in estimated work**, not actual GPU time.
-- **Not security audited.** Run it behind TLS, and keep engine ports private.
+- **Not production-hardened.** There has been no long-duration soak test or independent security review.
 
 Not implemented: autoscaling, disaggregated prefill and decode, KV transfer between replicas, tool calling, multimodal input, and a GPU-calibrated simulator.
+
+## Related work
+
+This project draws on several systems and is not a reproduction of any single paper.
+
+| Work | Influence | Difference |
+|---|---|---|
+| **Preble** (Srivatsa et al., 2024) | Closest prior work: scheduling that weighs prefix reuse against load balance across replicas | The `hybrid` policy addresses the same trade-off with a much simpler rule. It is not a Preble reimplementation |
+| **DistServe** (Zhong et al., 2024) | Goodput under joint TTFT and TPOT targets, and the highest sustainable request rate as a metric | Only the metrics are adopted. Prefill and decode are not split across GPUs here |
+| **Fairness in Serving LLMs** (Sheng et al., 2024) | Fairness measured in token cost, with a work-conserving scheduler | Uses deficit round robin across replicas, so the paper's fairness bound does not carry over |
+| **Vidur** (Agrawal et al., 2024) | Simulating inference and validating predictions on held-out data | The simulator here is a functional model and is not calibrated to a GPU |
+| **PagedAttention / vLLM** (Kwon et al., 2023) | The serving engine and its block-based KV cache | Used as the backend, unmodified |
 
 ## References
 
