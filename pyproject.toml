@@ -2,6 +2,8 @@
 name = "inference-scheduler"
 version = "0.1.0"
 description = "Joint-SLO, cache-aware router and scheduler for replicated LLM serving"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11,<3.14"
 dependencies = [
   "fastapi>=0.115,<1",
