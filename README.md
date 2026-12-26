@@ -2,6 +2,8 @@
 
 **Cache-aware, SLO-driven request routing for replicated LLM serving.**
 
+[![CI](https://github.com/davidrencse/LLM-Inference-Scheduler/actions/workflows/ci.yml/badge.svg)](https://github.com/davidrencse/LLM-Inference-Scheduler/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 ![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-3776AB)
 ![Engine](https://img.shields.io/badge/engine-vLLM%200.33.0-4B8BBE)
 ![Types](https://img.shields.io/badge/mypy-strict-2A6DB2)
@@ -39,6 +41,7 @@ The project evaluates one question:
 - [Limitations](#limitations)
 - [Related work](#related-work)
 - [References](#references)
+- [License](#license)
 
 ## Motivation
 
@@ -536,6 +539,8 @@ VLLM_URL=http://127.0.0.1:8101 VLLM_TOKENIZER=/path/to/model \
 VLLM_SHIM_TOKEN=change-me-shim uv run pytest tests/contract
 ```
 
+GitHub Actions runs linting, strict type checks and the test suite on Linux (Python 3.11 to 3.13) and Windows (Python 3.11) for every push to `main` and every pull request.
+
 ### Repository layout
 
 ```text
@@ -586,3 +591,7 @@ This project draws on several systems and is not a reproduction of any single pa
 4. A. Agrawal et al. *Vidur: A Large-Scale Simulation Framework For LLM Inference.* 2024. [arXiv:2405.05465](https://arxiv.org/abs/2405.05465)
 5. W. Kwon et al. *Efficient Memory Management for Large Language Model Serving with PagedAttention.* 2023. [arXiv:2309.06180](https://arxiv.org/abs/2309.06180)
 6. vLLM documentation. [docs.vllm.ai](https://docs.vllm.ai)
+
+## License
+
+Released under the [MIT License](LICENSE).
