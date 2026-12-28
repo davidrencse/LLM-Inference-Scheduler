@@ -79,12 +79,14 @@ class Ledger:
         load.footprint += rec.footprint_tokens
 
     def progress(self, rec: LeaseRecord, tokens: int) -> None:
-        load = self.load(rec.lease.replica_id)
-        prefill, decode = rec.remaining_prefill, rec.remaining_decode
-        rec.generated += tokens
+        load = self._loads[rec.lease.replica_id]
         load.version += 1
-        load.prefill += rec.remaining_prefill - prefill
-        load.decode += rec.remaining_decode - decode
+        if rec.generated == 0:
+            load.prefill -= rec.prefill_estimate
+        before = rec.request.predicted_output - rec.generated
+        after = before - tokens
+        rec.generated += tokens
+        load.decode += (after if after > 1.0 else 1.0) - (before if before > 1.0 else 1.0)
 
     def get(self, key: LeaseKey, incarnation: int | None = None) -> LeaseRecord | None:
         rec = self._live.get(key)

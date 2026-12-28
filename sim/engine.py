@@ -141,10 +141,10 @@ class SimEngine:
         for seq, prefill in self._batch:
             if id(seq) not in live:
                 continue
-            seq.prefilled += prefill
-            if seq.prefilled < seq.request.input_count:
-                continue
             if prefill:
+                seq.prefilled += prefill
+                if seq.prefilled < seq.request.input_count:
+                    continue
                 self._store(seq.request)
             seq.generated += 1
             done = seq.generated >= seq.target

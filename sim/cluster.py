@@ -267,18 +267,19 @@ class SimCluster:
         if epoch != replica.epoch:
             return
         replica.stepping = False
-        for out in replica.engine.end_step():
-            lease, request = out.sequence.lease, out.sequence.request
-            client = self._results[request.request_id]
-            if request.request_id in self.core.clients:
-                seen = self.now + self.cfg.network
-                client.first_at = client.first_at if client.first_at is not None else seen
+        core, now, seen = self.core, self.now, self.now + self.cfg.network
+        for sequence, tokens, finished in replica.engine.end_step():
+            lease, request = sequence.lease, sequence.request
+            if request.request_id in core.clients:
+                client = self._results[request.request_id]
+                if client.first_at is None:
+                    client.first_at = seen
                 client.last_at = seen
-                client.tokens += out.tokens
+                client.tokens += tokens
                 client.frames += 1
-            self._event(EngineEvent(EventKind.TOKENS, lease.key, lease.incarnation, tokens=out.tokens))
-            if out.finished:
-                capped = out.sequence.generated >= request.output_cap
+            core.on_event(EngineEvent(EventKind.TOKENS, lease.key, lease.incarnation, tokens), now)
+            if finished:
+                capped = sequence.generated >= request.output_cap
                 self._event(
                     EngineEvent(
                         EventKind.TERMINAL,
@@ -286,8 +287,8 @@ class SimCluster:
                         lease.incarnation,
                         outcome=Outcome.OUTPUT_CAP if capped else Outcome.NATURAL,
                         prompt_tokens=request.input_count,
-                        completion_tokens=out.sequence.generated,
-                        cached_tokens=out.sequence.cached,
+                        completion_tokens=sequence.generated,
+                        cached_tokens=sequence.cached,
                         detail="length" if capped else "stop",
                     )
                 )

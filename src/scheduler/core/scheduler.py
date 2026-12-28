@@ -297,29 +297,21 @@ class SchedulerCore:
             self.late_events += 1
             self.observer.late_event(ev)
             return False
-        w = self.workers[rec.lease.replica_id]
-        client = self.clients.get(ev.key.request_id)
         kind = ev.kind
+        client = self.clients.get(ev.key.request_id)
+        if kind is EventKind.TOKENS:
+            self._on_tokens(rec, client, ev.tokens, now)
+            return True
+        w = self.workers[rec.lease.replica_id]
         if kind is EventKind.UNSENT and rec.acknowledged:
             kind = EventKind.AMBIGUOUS
-        elif kind in (EventKind.STARTED, EventKind.TOKENS):
-            rec.acknowledged = True
         match kind:
             case EventKind.STARTED:
+                rec.acknowledged = True
                 if rec.status is LeaseStatus.HANDED_OFF:
                     rec.status = LeaseStatus.ACTIVE
                 if client and client.state is RequestState.DISPATCHING:
                     client.state = advance(client.state, RequestState.RUNNING)
-            case EventKind.TOKENS:
-                if ev.tokens <= 0:
-                    return True
-                if rec.first_token_at is None:
-                    rec.first_token_at = now
-                    self.index.learn(rec.lease.replica_id, rec.request.prefix_keys, now)
-                rec.last_token_at = now
-                self.ledger.progress(rec, ev.tokens)
-                if client and client.state in (RequestState.DISPATCHING, RequestState.RUNNING):
-                    client.state = advance(client.state, RequestState.STREAMING)
             case EventKind.TERMINAL:
                 w.failures = 0
                 if ev.cached_tokens is not None:
@@ -352,6 +344,19 @@ class SchedulerCore:
                 w.failures += 1
                 self.supervisor.isolate(w, now, "ambiguous_transport", resolve_first=True)
         return True
+
+    def _on_tokens(self, rec: LeaseRecord, client: ClientRecord | None, tokens: int, now: float) -> None:
+        rec.acknowledged = True
+        if tokens <= 0:
+            return
+        if rec.first_token_at is None:
+            rec.first_token_at = now
+            self.index.learn(rec.lease.replica_id, rec.request.prefix_keys, now)
+        rec.last_token_at = now
+        self.ledger.progress(rec, tokens)
+        if client is not None and client.state is not RequestState.STREAMING:
+            if client.state in (RequestState.DISPATCHING, RequestState.RUNNING):
+                client.state = advance(client.state, RequestState.STREAMING)
 
     def on_health(self, replica_id: str, ok: bool, now: float) -> None:
         self.supervisor.on_health(replica_id, ok, now)
