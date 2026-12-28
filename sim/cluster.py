@@ -38,6 +38,10 @@ from .engine import Sequence as EngineSequence
 MODEL = "sim"
 SIM_TRACE_SECRET = b"sim"
 
+# Prefix keys by (trust group, block size, item index). Share one between clusters only when
+# they replay the same trace.
+KeyCache = dict[tuple[str, int, int], tuple[bytes, ...]]
+
 
 @dataclass(frozen=True, slots=True)
 class Fault:
@@ -98,8 +102,10 @@ class SimCluster:
         faults: Sequence[Fault] = (),
         observer: Observer | None = None,
         seed: int = 0,
+        key_cache: KeyCache | None = None,
     ) -> None:
         self.cfg, self.slos = cfg, slos
+        self._key_cache = {} if key_cache is None else key_cache
         self.now = 0.0
         self._heap: list[tuple[float, int, Callable[[], None]]] = []
         self._seq = 0
@@ -180,7 +186,12 @@ class SimCluster:
     def _arrive(self, item: TraceItem) -> None:
         slo = self.slos[item.slo_class]
         request_id = f"q{item.index}"
-        scope = KeyScope(self._groups[item.tenant_id], MODEL, "sim", "sim")
+        group = self._groups[item.tenant_id]
+        cache_key = (group, self._keyer.block_size, item.index)
+        keys = self._key_cache.get(cache_key)
+        if keys is None:
+            keys = self._keyer.keys(item.tokens, KeyScope(group, MODEL, "sim", "sim"))
+            self._key_cache[cache_key] = keys
         request = Request(
             request_id=request_id,
             tenant_id=item.tenant_id,
@@ -190,9 +201,9 @@ class SimCluster:
             tokens=item.tokens,
             output_cap=item.output_cap,
             predicted_output=self._lengths.predict(slo.name, len(item.tokens), item.output_cap),
-            prefix_keys=self._keyer.keys(item.tokens, scope),
+            prefix_keys=keys,
             slo=slo,
-            trust_group=self._groups[item.tenant_id],
+            trust_group=group,
             size_bytes=4 * len(item.tokens),
         )
         result = self._results[request_id] = ClientResult(
