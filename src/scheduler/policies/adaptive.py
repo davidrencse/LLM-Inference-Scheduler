@@ -2,11 +2,12 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from operator import itemgetter
 from typing import ClassVar, NamedTuple
 
 from scheduler.core.types import Request
 
-from .base import Candidate, Choice, RoutingContext, RoutingPolicy, argmin
+from .base import Candidate, Choice, RoutingContext, RoutingPolicy, argmin, rotation
 
 
 class JointScore(NamedTuple):
@@ -33,21 +34,15 @@ class JointFeasibility(RoutingPolicy):
     uncertainty_weight: float = 0.0
 
     def select(self, request: Request, candidates: Sequence[Candidate], ctx: RoutingContext) -> Choice:
-        scores = {c.index: joint_score(request, c, ctx.now, self.overhead) for c in candidates}
+        def rank(c: Candidate) -> tuple[bool, float, float, int]:
+            score = joint_score(request, c, ctx.now, self.overhead)
+            risk = score.latency + self.pressure_weight * pressure(c) + self.uncertainty_weight * uncertainty(c)
+            # Feasible replicas sort first and compete on risk; the rest on violation, then risk.
+            return not score.feasible, 0.0 if score.feasible else score.violation, risk, c.snapshot.outstanding
 
-        def risk(c: Candidate) -> float:
-            return (
-                scores[c.index].latency
-                + self.pressure_weight * pressure(c)
-                + self.uncertainty_weight * uncertainty(c)
-            )
-
-        feasible = [c for c in candidates if scores[c.index].feasible]
-        if feasible:
-            best = argmin(feasible, ctx, lambda c: (risk(c), c.snapshot.outstanding))
-            return Choice(best, risk(best), True)
-        best = argmin(candidates, ctx, lambda c: (scores[c.index].violation, risk(c), c.snapshot.outstanding))
-        return Choice(best, scores[best.index].violation, False)
+        ranked = [(rank(c), rotation(c, ctx), c) for c in candidates]
+        (infeasible, violation, risk, _), _, best = min(ranked, key=itemgetter(0, 1))
+        return Choice(best, violation if infeasible else risk, not infeasible)
 
 
 def pressure(c: Candidate) -> float:

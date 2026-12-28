@@ -38,10 +38,16 @@ class LatencyProfile:
         return (1.0, min(active, knee), prefill, uncached)
 
     def predict(self, uncached: float, prefill: float, active: float) -> tuple[float, float]:
-        a = (uncached, prefill, active, self.batch_knee)
-        ttft = sum(c * x for c, x in zip(self.ttft_coef, self.ttft_features(*a), strict=True))
-        tpot = sum(c * x for c, x in zip(self.tpot_coef, self.tpot_features(*a), strict=True))
-        return ttft, tpot
+        # The dot product with ttft_features and tpot_features, written out: this runs twice
+        # per replica per decision.
+        f0, f1, f2, f3, f4, f5 = self.ttft_coef
+        t0, t1, t2, t3 = self.tpot_coef
+        knee = self.batch_knee
+        over = active + 1 - knee
+        ttft = f0 + f1 * uncached + f2 * (uncached * active) + f3 * prefill + f4 * active
+        if over > 0:
+            ttft += f5 * over
+        return ttft, t0 + t1 * (active if active < knee else knee) + t2 * prefill + t3 * uncached
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
