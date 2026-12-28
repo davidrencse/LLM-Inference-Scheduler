@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from scheduler.core.types import ReplicaSnapshot, Request
 
@@ -16,8 +17,7 @@ class WorkModel:
         return prefill_tokens * self.prefill_token + decode_tokens * self.decode_token
 
 
-@dataclass(frozen=True, slots=True)
-class TimingPrediction:
+class TimingPrediction(NamedTuple):
     first_token: float
     tpot: float
     q: float

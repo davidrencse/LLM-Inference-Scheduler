@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 from collections import OrderedDict
-from dataclasses import dataclass
+from typing import NamedTuple
 
 from .keys import max_reusable_tokens
 from .residency import ResidencyTracker
@@ -12,8 +12,7 @@ EXACT_AGE = -1.0
 EXACT_PRIOR = 0.99
 
 
-@dataclass(frozen=True, slots=True)
-class PrefixHint:
+class PrefixHint(NamedTuple):
     tokens: int
     confidence: float
     age: float

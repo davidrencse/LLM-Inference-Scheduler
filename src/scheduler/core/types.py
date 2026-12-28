@@ -120,8 +120,7 @@ class Telemetry:
     boot_id: str | None = None
 
 
-@dataclass(frozen=True, slots=True)
-class ReplicaSnapshot:
+class ReplicaSnapshot(NamedTuple):
     replica_id: str
     incarnation: int
     received_at: float
@@ -138,8 +137,9 @@ class ReplicaSnapshot:
     outstanding_cap: int
 
 
-@dataclass(frozen=True, slots=True)
-class EngineEvent:
+# Built on every token and every decision: a named tuple is as immutable as a frozen
+# dataclass and several times cheaper to construct.
+class EngineEvent(NamedTuple):
     kind: EventKind
     key: LeaseKey
     incarnation: int

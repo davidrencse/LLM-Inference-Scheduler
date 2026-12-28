@@ -2,15 +2,14 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import ClassVar
+from typing import ClassVar, NamedTuple
 
 from scheduler.core.types import Request
 
 from .base import Candidate, Choice, RoutingContext, RoutingPolicy, argmin
 
 
-@dataclass(frozen=True, slots=True)
-class JointScore:
+class JointScore(NamedTuple):
     feasible: bool
     latency: float
     violation: float

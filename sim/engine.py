@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import OrderedDict, deque
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from scheduler.cache.keys import max_reusable_tokens
 from scheduler.core.types import Lease, Request
@@ -35,8 +36,7 @@ class Sequence:
         return self.request.input_count + self.generated
 
 
-@dataclass(frozen=True, slots=True)
-class Emission:
+class Emission(NamedTuple):
     sequence: Sequence
     tokens: int
     finished: bool
