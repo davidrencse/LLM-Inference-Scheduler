@@ -71,7 +71,9 @@ class PrefixIndex:
         if self.residency is not None and self.residency.known(replica_id):
             return self._exact(self.residency.matched_blocks(replica_id, keys), replica_id, prompt_len)
         blocks = self._blocks.get(replica_id)
-        if not blocks:
+        # Keys are chained and learned together, first block last, so a replica that lacks the
+        # first block cannot hold a later one.
+        if not blocks or keys[0] not in blocks:
             return NO_HINT
         lo, hi = 0, len(keys)
         while lo < hi:
