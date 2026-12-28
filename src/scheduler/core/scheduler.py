@@ -81,6 +81,7 @@ class SchedulerCore:
         self._effects: deque[Effect] = deque()
         self._timers: list[tuple[float, str, int]] = []
         self._sequence = 0
+        self._snapshots: dict[str, tuple[tuple[object, ...], ReplicaSnapshot]] = {}
         self.late_events = 0
         self.accepting = True
         self.supervisor = WorkerSupervisor(
@@ -207,8 +208,13 @@ class SchedulerCore:
 
     def snapshot(self, w: Worker) -> ReplicaSnapshot:
         load, t = self.ledger.load(w.cfg.replica_id), w.telemetry
+        # Everything a snapshot is built from; most replicas are untouched between two decisions.
+        basis = (load.version, t, w.incarnation, w.state, w.cap)
+        cached = self._snapshots.get(w.cfg.replica_id)
+        if cached is not None and cached[0] == basis:
+            return cached[1]
         seen = t.received_at if t else float("-inf")
-        return ReplicaSnapshot(
+        snap = ReplicaSnapshot(
             replica_id=w.cfg.replica_id,
             incarnation=w.incarnation,
             received_at=seen,
@@ -218,14 +224,14 @@ class SchedulerCore:
             outstanding_work=self.work.work(load.prefill, load.decode),
             outstanding_prefill=load.prefill,
             outstanding_decode=load.decode,
-            dispatched_since_telemetry=sum(
-                r.lease.started_at >= seen for r in self.ledger.on_replica(w.cfg.replica_id)
-            ),
+            dispatched_since_telemetry=self.ledger.started_since(w.cfg.replica_id, seen),
             active_count=t.running if t else None,
             waiting_count=t.waiting if t else None,
             kv_utilization=t.kv_utilization if t else None,
             outstanding_cap=w.cap,
         )
+        self._snapshots[w.cfg.replica_id] = (basis, snap)
+        return snap
 
     def _reserve(self, item: QueuedItem, eligible: Sequence[Worker], now: float) -> None:
         started = time.perf_counter()

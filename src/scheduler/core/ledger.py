@@ -38,6 +38,9 @@ class LeaseRecord:
 
 @dataclass(slots=True)
 class ReplicaLoad:
+    """Running totals over a replica's live leases; `version` changes whenever they do."""
+
+    version: int = 0
     count: int = 0
     prefill: float = 0.0
     decode: float = 0.0
@@ -68,11 +71,20 @@ class Ledger:
         tenant = rec.request.tenant_id
         self._by_tenant[tenant] = self._by_tenant.get(tenant, 0) + 1
         self.reserved_total += 1
-        self._loads.pop(rec.lease.replica_id, None)
+        load = self.load(rec.lease.replica_id)
+        load.version += 1
+        load.count += 1
+        load.prefill += rec.remaining_prefill
+        load.decode += rec.remaining_decode
+        load.footprint += rec.footprint_tokens
 
     def progress(self, rec: LeaseRecord, tokens: int) -> None:
+        load = self.load(rec.lease.replica_id)
+        prefill, decode = rec.remaining_prefill, rec.remaining_decode
         rec.generated += tokens
-        self._loads.pop(rec.lease.replica_id, None)
+        load.version += 1
+        load.prefill += rec.remaining_prefill - prefill
+        load.decode += rec.remaining_decode - decode
 
     def get(self, key: LeaseKey, incarnation: int | None = None) -> LeaseRecord | None:
         rec = self._live.get(key)
@@ -96,7 +108,15 @@ class Ledger:
         while len(self._tombstones) > self._max_tombstones:
             self._tombstones.popitem(last=False)
         self.released_total += 1
-        self._loads.pop(rec.lease.replica_id, None)
+        load = self.load(rec.lease.replica_id)
+        load.version += 1
+        load.count -= 1
+        load.footprint -= rec.footprint_tokens
+        if load.count:
+            load.prefill -= rec.remaining_prefill
+            load.decode -= rec.remaining_decode
+        else:
+            load.prefill = load.decode = 0.0  # drop any rounding error from fractional estimates
         return rec
 
     def expire_tombstones(self, now: float) -> None:
@@ -123,14 +143,16 @@ class Ledger:
     def tenant_count(self, tenant_id: str) -> int:
         return self._by_tenant.get(tenant_id, 0)
 
+    def started_since(self, replica_id: str, at: float) -> int:
+        n = 0
+        for rec in reversed(self._by_replica.get(replica_id, {}).values()):  # newest first
+            if rec.lease.started_at < at:
+                break
+            n += 1
+        return n
+
     def load(self, replica_id: str) -> ReplicaLoad:
-        cached = self._loads.get(replica_id)
-        if cached is not None:
-            return cached
-        out = self._loads[replica_id] = ReplicaLoad()
-        for rec in self._by_replica.get(replica_id, {}).values():
-            out.count += 1
-            out.prefill += rec.remaining_prefill
-            out.decode += rec.remaining_decode
-            out.footprint += rec.footprint_tokens
-        return out
+        load = self._loads.get(replica_id)
+        if load is None:
+            load = self._loads[replica_id] = ReplicaLoad()
+        return load
