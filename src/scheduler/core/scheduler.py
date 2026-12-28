@@ -165,11 +165,19 @@ class SchedulerCore:
     def pump(self, now: float) -> bool:
         self.tick(now)
         scans = self.queue.scans
+        eligible: dict[str, list[Worker]] = {}
+
+        def fits(i: QueuedItem) -> bool:
+            if not self._tenant_has_room(i):
+                return False
+            found = eligible[i.request.request_id] = self._eligible(i, now)
+            return bool(found)
+
         for _ in range(self.cfg.dispatch_batch):
-            item = self.queue.select(lambda i: self._tenant_has_room(i) and bool(self._eligible(i, now)))
+            item = self.queue.select(fits)
             if item is None:
                 return False
-            self._reserve(item, now)
+            self._reserve(item, eligible[item.request.request_id], now)
             if self.queue.scans - scans >= self.cfg.scan_budget:
                 break
         return self.queue.count > 0
@@ -219,12 +227,12 @@ class SchedulerCore:
             outstanding_cap=w.cap,
         )
 
-    def _reserve(self, item: QueuedItem, now: float) -> None:
+    def _reserve(self, item: QueuedItem, eligible: Sequence[Worker], now: float) -> None:
         started = time.perf_counter()
         r = item.request
         hints: dict[int, PrefixHint] = {}
         candidates = []
-        for w in self._eligible(item, now):
+        for w in eligible:
             snap = self.snapshot(w)
             hint = self.index.lookup(w.cfg.replica_id, r.prefix_keys, r.input_count, now)
             hints[w.index] = hint
